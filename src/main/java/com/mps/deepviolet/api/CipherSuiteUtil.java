@@ -248,12 +248,14 @@ class CipherSuiteUtil {
 			dvtask.setStatusBarMessage("Analysing TLS version "+sh.protoVersion);
 			if (sh.compression == 1) {
 				compress = true;
-				session.setSessionPropertyValue(ISession.SESSION_PROPERTIES.DEFLATE_COMPRESSION, "true");
 				logger.warn("Server vulnerable to CRIME attack.  Compression enabled.");
-			}else{
-				session.setSessionPropertyValue(ISession.SESSION_PROPERTIES.DEFLATE_COMPRESSION, "false");
 			}
 		}
+		// Set once, after every version is probed: the TLS 1.3 probe always
+		// offers null compression only and must not overwrite a "true" found
+		// on an earlier version.
+		session.setSessionPropertyValue(ISession.SESSION_PROPERTIES.DEFLATE_COMPRESSION,
+			Boolean.toString(compress));
 
 		dvtask.waitIfPaused();
 		if (dvtask.isCancelled()) return null;
