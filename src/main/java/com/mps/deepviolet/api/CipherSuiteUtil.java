@@ -123,6 +123,12 @@ class CipherSuiteUtil {
 	public static final String NO_CIPHERS = "No Ciphers";	
 	static Map<Integer, CipherSuite> CIPHER_SUITES =
 			new TreeMap<Integer, CipherSuite>();
+
+	/**
+	 * TLS_FALLBACK_SCSV signalling value (RFC 7507). Never offered by probe
+	 * ClientHellos; see {@link #makeClientHello(int, Collection, String)}.
+	 */
+	static final int TLS_FALLBACK_SCSV = 0x5600;
 	
 	
 	static volatile boolean bCiphersInitialized = false;
@@ -1660,8 +1666,18 @@ class CipherSuiteUtil {
 	
 	/**
 	 * Build a TLS ClientHello message with the specified version, cipher suites, and SNI hostname.
+	 *
+	 * <p>{@link #TLS_FALLBACK_SCSV} is never emitted, even if present in
+	 * {@code cipherSuites} (compared on the low 16 bits, as encoded). The SCSV
+	 * tells the server this hello is a downgraded retry; RFC 7507 servers answer
+	 * every such hello below their highest version with an
+	 * {@code inappropriate_fallback} alert, which would make every lower
+	 * protocol version and its suites look unsupported (#422). The deliberate
+	 * fallback check is {@code TlsSocket.testFallbackScsv}, which builds its own
+	 * ClientHello.</p>
+	 *
 	 * @param version maximum TLS version to advertise
-	 * @param cipherSuites cipher suite IDs to include
+	 * @param cipherSuites cipher suite IDs to include; {@code TLS_FALLBACK_SCSV} is dropped
 	 * @param hostname SNI hostname (may be null to omit the extension)
 	 * @return encoded ClientHello message bytes
 	 */
@@ -1731,15 +1747,15 @@ class CipherSuiteUtil {
 		 * The list of cipher suites (list of 16-bit values; the
 		 * list length in bytes is written first).
 		 */
-		int num = cipherSuites.size();
-		byte[] cs = new byte[2 + num * 2];
-		enc16be(num * 2, cs, 0);
-		int j = 2;
+		ByteArrayOutputStream cs = new ByteArrayOutputStream();
 		for (int s : cipherSuites) {
-			enc16be(s, cs, j);
-			j += 2;
+			if ((s & 0xFFFF) == TLS_FALLBACK_SCSV) {
+				continue; // never signal a fallback while probing (#422)
+			}
+			enc16be(s, cs);
 		}
-		b.write(cs);
+		enc16be(cs.size(), b);
+		cs.writeTo(b);
 
 		/*
 		 * Compression methods: for TLS 1.3 (RFC 8446), MUST be exactly
