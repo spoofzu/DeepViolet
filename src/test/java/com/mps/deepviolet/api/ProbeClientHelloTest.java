@@ -27,7 +27,7 @@ class ProbeClientHelloTest {
 
 	/** The parts of a ClientHello handshake message these tests inspect. */
 	private record ParsedHello(int legacyVersion, List<Integer> cipherSuites,
-			Map<Integer, byte[]> extensions) {}
+			List<Integer> compressionMethods, Map<Integer, byte[]> extensions) {}
 
 	/**
 	 * Parse a ClientHello handshake message (type, u24 length, body) and
@@ -51,7 +51,11 @@ class ProbeClientHelloTest {
 			suites.add(b.getShort() & 0xFFFF);
 		}
 
-		skip(b, b.get() & 0xFF);                            // compression methods
+		int compLen = b.get() & 0xFF;
+		List<Integer> compression = new ArrayList<>();
+		for (int i = 0; i < compLen; i++) {
+			compression.add(b.get() & 0xFF);
+		}
 
 		Map<Integer, byte[]> extensions = new LinkedHashMap<>();
 		int extLen = b.getShort() & 0xFFFF;
@@ -63,7 +67,7 @@ class ProbeClientHelloTest {
 			assertFalse(extensions.containsKey(type), "duplicate extension " + type);
 			extensions.put(type, data);
 		}
-		return new ParsedHello(legacyVersion, suites, extensions);
+		return new ParsedHello(legacyVersion, suites, compression, extensions);
 	}
 
 	/** Advance past {@code n} bytes; the length must be read before calling. */
@@ -150,6 +154,33 @@ class ProbeClientHelloTest {
 		for (Set<Integer> b : CipherSuiteUtil.cipherScanBlocks(6000)) {
 			List<Integer> sent = hello(0x0303, b).cipherSuites();
 			assertEquals(sent.size(), new HashSet<>(sent).size());
+		}
+	}
+
+	// ---- Suite enumeration must not offer deflate (google.com refuses ECDSA) ----
+
+	@ParameterizedTest
+	@ValueSource(ints = {0x0300, 0x0301, 0x0302, 0x0303})
+	void legacyHelloOffersDeflateByDefault(int version) {
+		assertEquals(List.of(1, 0), hello(version, List.of(0x002f)).compressionMethods());
+	}
+
+	@ParameterizedTest
+	@ValueSource(ints = {0x0300, 0x0301, 0x0302, 0x0303, 0x0304})
+	void noDeflateHelloOffersNullCompressionOnly(int version) {
+		ParsedHello h = parse(CipherSuiteUtil.makeClientHello(version, List.of(0x002f), "example.com", false));
+		assertEquals(List.of(0), h.compressionMethods());
+	}
+
+	@Test
+	void suiteEnumerationOffersNullCompressionOnly() throws Exception {
+		try (FakeTlsServer server = new FakeTlsServer(h -> null)) {
+			CipherSuiteUtil.supportedSuites(server.address(), 0x0303, new HashSet<>(), null);
+			List<FakeTlsServer.Hello> hellos = server.received();
+			assertEquals(11, hellos.size(), "one hello per scan block");
+			for (FakeTlsServer.Hello h : hellos) {
+				assertEquals(List.of(0), h.compressionMethods());
+			}
 		}
 	}
 }

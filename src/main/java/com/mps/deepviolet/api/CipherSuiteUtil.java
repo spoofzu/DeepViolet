@@ -534,7 +534,11 @@ class CipherSuiteUtil {
 				//TODO could make this multi-threaded to speed up scanning.
 				//  although need to be kind to servers.  Don't want too
 				// many connections and create performance problems.
-				CipherSuiteUtilServerHello sh = connect(isa, version, scanblk);
+				// Null compression only: offering Deflate here makes some
+				// servers refuse ECDSA suites. CRIME detection is done by the
+				// version probe in getServerMetadataInstance.
+				CipherSuiteUtilServerHello sh = connect(isa, version, scanblk,
+					isa.getHostName(), false);
 				if (sh == null) {
 					break;
 				}
@@ -1428,6 +1432,23 @@ class CipherSuiteUtil {
 	static CipherSuiteUtilServerHello connect(InetSocketAddress isa,
 		int version, Collection<Integer> cipherSuites, String hostname)
 	{
+		return connect(isa, version, cipherSuites, hostname, true);
+	}
+
+	/**
+	 * Connect and send a probe ClientHello, choosing whether to offer Deflate.
+	 * See {@link #makeClientHello(int, Collection, String, boolean)}.
+	 * @param isa server address
+	 * @param version protocol version to request
+	 * @param cipherSuites cipher suite IDs to offer
+	 * @param hostname SNI hostname
+	 * @param offerDeflate offer Deflate compression for pre-1.3 versions
+	 * @return parsed ServerHello, or null on error
+	 */
+	static CipherSuiteUtilServerHello connect(InetSocketAddress isa,
+		int version, Collection<Integer> cipherSuites, String hostname,
+		boolean offerDeflate)
+	{
 		Socket s = null;
 		try {
 			s = new Socket();
@@ -1441,7 +1462,7 @@ class CipherSuiteUtil {
 			}
 			// For TLS 1.3, still advertise TLS 1.2 in the record layer
 			int recordVersion = (version >= 0x0304) ? 0x0303 : version;
-			byte[] ch = makeClientHello(version, cipherSuites, hostname);
+			byte[] ch = makeClientHello(version, cipherSuites, hostname, offerDeflate);
 			OutputRecord orec = new OutputRecord(
 				s.getOutputStream());
 			orec.setType(HANDSHAKE);
@@ -1699,8 +1720,29 @@ class CipherSuiteUtil {
 	static byte[] makeClientHello(int version,
 		Collection<Integer> cipherSuites, String hostname)
 	{
+		return makeClientHello(version, cipherSuites, hostname, true);
+	}
+
+	/**
+	 * Build a probe ClientHello, choosing whether to offer Deflate compression.
+	 *
+	 * <p>Only the protocol version probe needs Deflate (CRIME detection).
+	 * Suite enumeration passes {@code false}: some servers (e.g. google.com)
+	 * refuse their ECDSA suites when a TLS 1.2-or-earlier hello offers Deflate,
+	 * so offering it would hide those suites. TLS 1.3 hellos always offer null
+	 * compression only, whatever this flag says.</p>
+	 *
+	 * @param version maximum TLS version to advertise
+	 * @param cipherSuites cipher suite IDs to include; {@code TLS_FALLBACK_SCSV} is dropped
+	 * @param hostname SNI hostname (may be null to omit the extension)
+	 * @param offerDeflate offer Deflate (1) as well as null (0) compression for pre-1.3 versions
+	 * @return encoded ClientHello message bytes
+	 */
+	static byte[] makeClientHello(int version,
+		Collection<Integer> cipherSuites, String hostname, boolean offerDeflate)
+	{
 		try {
-			return makeClientHello0(version, cipherSuites, hostname);
+			return makeClientHello0(version, cipherSuites, hostname, offerDeflate);
 		} catch (IOException ioe) {
 			throw new RuntimeException(ioe);
 		}
@@ -1713,11 +1755,12 @@ class CipherSuiteUtil {
 	 * @param version maximum TLS version to advertise
 	 * @param cipherSuites cipher suite IDs to include
 	 * @param hostname SNI hostname (may be null)
+	 * @param offerDeflate offer Deflate compression for pre-1.3 versions
 	 * @return encoded ClientHello message bytes
 	 * @throws IOException on stream write errors
 	 */
 	static byte[] makeClientHello0(int version,
-		Collection<Integer> cipherSuites, String hostname)
+		Collection<Integer> cipherSuites, String hostname, boolean offerDeflate)
 		throws IOException
 	{
 		ByteArrayOutputStream b = new ByteArrayOutputStream();
@@ -1774,12 +1817,13 @@ class CipherSuiteUtil {
 
 		/*
 		 * Compression methods: for TLS 1.3 (RFC 8446), MUST be exactly
-		 * one byte set to 0x00. For older versions, we also claim
-		 * to support Deflate (1) for CRIME attack detection.
+		 * one byte set to 0x00. For older versions, the version probe also
+		 * claims to support Deflate (1) for CRIME attack detection; suite
+		 * enumeration does not (offerDeflate == false).
 		 */
-		if (version >= 0x0304) {
+		if (version >= 0x0304 || !offerDeflate) {
 			b.write(1);  // 1 compression method
-			b.write(0);  // null compression only (TLS 1.3 requirement)
+			b.write(0);  // null compression only
 		} else {
 			b.write(2);
 			b.write(1);
