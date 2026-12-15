@@ -1693,8 +1693,8 @@ class CipherSuiteUtil {
 
 	/**
 	 * Internal implementation that assembles the raw ClientHello byte sequence.
-	 * Includes SNI, supported_versions, signature_algorithms, supported_groups,
-	 * key_share (TLS 1.3), and ec_point_formats extensions.
+	 * Includes SNI, signature_algorithms, supported_groups, ec_point_formats,
+	 * and, for TLS 1.3 probes only, supported_versions and key_share.
 	 * @param version maximum TLS version to advertise
 	 * @param cipherSuites cipher suite IDs to include
 	 * @param hostname SNI hostname (may be null)
@@ -1791,12 +1791,13 @@ class CipherSuiteUtil {
 		}
 
 		// supported_versions extension - type 0x002b (43)
-		// Required for TLS 1.3 negotiation
-		extensions.write(0x00); // extension type high byte
-		extensions.write(0x2b); // extension type low byte (supported_versions = 43)
-		// For TLS 1.3: list all versions we want to try
-		// For older versions: just list that version
+		// Sent only on TLS 1.3 probes. Older probes signal their version through
+		// legacy_version alone, as real TLS 1.2-and-earlier clients do: some
+		// servers (e.g. google.com) apply a different suite/certificate policy
+		// when this extension is present and refuse RSA suites (#423).
 		if (version >= 0x0304) {
+			extensions.write(0x00); // extension type high byte
+			extensions.write(0x2b); // extension type low byte (supported_versions = 43)
 			// TLS 1.3 - list TLS 1.3, 1.2, 1.1, 1.0
 			extensions.write(0x00); // extension length high byte
 			extensions.write(0x09); // extension length low byte (1 + 4*2 = 9)
@@ -1805,13 +1806,6 @@ class CipherSuiteUtil {
 			extensions.write(0x03); extensions.write(0x03); // TLS 1.2
 			extensions.write(0x03); extensions.write(0x02); // TLS 1.1
 			extensions.write(0x03); extensions.write(0x01); // TLS 1.0
-		} else {
-			// Older version - just list requested version
-			extensions.write(0x00); // extension length high byte
-			extensions.write(0x03); // extension length low byte
-			extensions.write(0x02); // versions length
-			extensions.write(version >>> 8);
-			extensions.write(version);
 		}
 
 		// signature_algorithms extension - type 0x000d (13)

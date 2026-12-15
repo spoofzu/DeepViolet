@@ -1,5 +1,6 @@
 package com.mps.deepviolet.api;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -101,5 +102,25 @@ class ProbeClientHelloTest {
 	@Test
 	void renegotiationInfoScsvIsKept() {
 		assertEquals(List.of(0x002f, 0x00ff), hello(0x0303, List.of(0x002f, 0x00ff)).cipherSuites());
+	}
+
+	// ---- #423: supported_versions only on TLS 1.3 probes ----
+
+	private static final int SUPPORTED_VERSIONS = 0x002b;
+
+	@ParameterizedTest
+	@ValueSource(ints = {0x0300, 0x0301, 0x0302, 0x0303})
+	void legacyProbesOmitSupportedVersions(int version) {
+		ParsedHello h = hello(version, List.of(0x002f));
+		assertFalse(h.extensions().containsKey(SUPPORTED_VERSIONS));
+		assertEquals(version, h.legacyVersion());
+	}
+
+	@Test
+	void tls13ProbeKeepsSupportedVersions() {
+		ParsedHello h = hello(0x0304, List.of(0x1301));
+		assertArrayEquals(new byte[] {0x08, 0x03, 0x04, 0x03, 0x03, 0x03, 0x02, 0x03, 0x01},
+				h.extensions().get(SUPPORTED_VERSIONS));
+		assertEquals(0x0303, h.legacyVersion());
 	}
 }
