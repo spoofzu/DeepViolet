@@ -450,6 +450,32 @@ class CipherSuiteUtil {
 		}
 	}
 	
+	/** Number of cipher suite IDs offered per ClientHello in the pre-TLS 1.3 sweep. */
+	static final int SCAN_BLOCK_SIZE = 6000;
+
+	/**
+	 * Split the 16-bit cipher suite ID space (0x0000-0xFFFF) into consecutive
+	 * ascending blocks for the {@link #supportedSuites} sweep. Every ID appears
+	 * exactly once; all blocks hold {@code blockSize} IDs except possibly the last.
+	 * @param blockSize maximum IDs per block (must be positive)
+	 * @return blocks in ascending order; each is a fresh mutable set
+	 */
+	static List<Set<Integer>> cipherScanBlocks(int blockSize) {
+		if (blockSize <= 0) {
+			throw new IllegalArgumentException("blockSize must be positive: " + blockSize);
+		}
+		List<Set<Integer>> blocks = new ArrayList<Set<Integer>>();
+		for (int start = 0; start <= 0xFFFF; start += blockSize) {
+			Set<Integer> block = new TreeSet<Integer>();
+			int end = Math.min(start + blockSize, 0x10000);
+			for (int id = start; id < end; id++) {
+				block.add(id);
+			}
+			blocks.add(block);
+		}
+		return blocks;
+	}
+
 	/**
 	 * Enumerate cipher suites supported by the server for a given protocol version.
 	 * Repeatedly sends ClientHello messages, removing each server-selected suite until
@@ -495,18 +521,7 @@ class CipherSuiteUtil {
 			return rs;
 		}
 
-		int BLK_SIZE = 6000;
-		int CIPHERMAPSZ = 0xFFFF;
-		int i2=0; int i3=1;
-		Set<Integer> scanblk = null;
-		for ( int i=1; i<CIPHERMAPSZ; i+=BLK_SIZE ) {
-
-			scanblk = new TreeSet<Integer>();
-			while( i2< BLK_SIZE*i3 ) {
-				scanblk.add(i2);
-				i2++;
-			}
-			i3++;
+		for (Set<Integer> scanblk : cipherScanBlocks(SCAN_BLOCK_SIZE)) {
 			
 //			// Take it easy on server, delay between a little between block checks
 //			try {

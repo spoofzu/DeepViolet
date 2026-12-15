@@ -7,9 +7,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -122,5 +125,31 @@ class ProbeClientHelloTest {
 		assertArrayEquals(new byte[] {0x08, 0x03, 0x04, 0x03, 0x03, 0x03, 0x02, 0x03, 0x01},
 				h.extensions().get(SUPPORTED_VERSIONS));
 		assertEquals(0x0303, h.legacyVersion());
+	}
+
+	// ---- supportedSuites block sweep: every 16-bit ID exactly once ----
+
+	@Test
+	void scanBlocksCoverEveryIdExactlyOnce() {
+		List<Set<Integer>> blocks = CipherSuiteUtil.cipherScanBlocks(6000);
+		assertEquals(11, blocks.size());
+		List<Integer> all = blocks.stream().flatMap(Set::stream).toList();
+		assertEquals(65536, all.size());
+		assertEquals(IntStream.rangeClosed(0, 0xFFFF).boxed().toList(), all);
+	}
+
+	@Test
+	void scanBlockSizesAreFixedExceptTheLast() {
+		List<Set<Integer>> blocks = CipherSuiteUtil.cipherScanBlocks(6000);
+		blocks.subList(0, 10).forEach(b -> assertEquals(6000, b.size()));
+		assertEquals(65536 - 60000, blocks.get(10).size());
+	}
+
+	@Test
+	void everyScanBlockEncodesWithoutDuplicates() {
+		for (Set<Integer> b : CipherSuiteUtil.cipherScanBlocks(6000)) {
+			List<Integer> sent = hello(0x0303, b).cipherSuites();
+			assertEquals(sent.size(), new HashSet<>(sent).size());
+		}
 	}
 }
