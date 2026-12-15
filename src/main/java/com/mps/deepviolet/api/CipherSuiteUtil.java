@@ -123,6 +123,12 @@ class CipherSuiteUtil {
 	public static final String NO_CIPHERS = "No Ciphers";	
 	static Map<Integer, CipherSuite> CIPHER_SUITES =
 			new TreeMap<Integer, CipherSuite>();
+
+	/**
+	 * TLS_FALLBACK_SCSV signalling value (RFC 7507). Never offered by probe
+	 * ClientHellos; see {@link #makeClientHello(int, Collection, String)}.
+	 */
+	static final int TLS_FALLBACK_SCSV = 0x5600;
 	
 	
 	static volatile boolean bCiphersInitialized = false;
@@ -226,8 +232,15 @@ class CipherSuiteUtil {
 					&& !enabledProtocols.contains(v)) {
 				continue;
 			}
+			// Offer Deflate first so the answer shows CRIME exposure. Some
+			// servers refuse such hellos outright (e.g. ECDSA-only hosts with a
+			// google.com-style policy), so retry without Deflate before
+			// deciding the version is unsupported.
 			CipherSuiteUtilServerHello sh = connect(isa,
 				v, CIPHER_SUITES.keySet());
+			if (sh == null && v < 0x0304) {
+				sh = connect(isa, v, CIPHER_SUITES.keySet(), isa.getHostName(), false);
+			}
 			if (sh == null) {
 				continue;
 			}
@@ -242,12 +255,14 @@ class CipherSuiteUtil {
 			dvtask.setStatusBarMessage("Analysing TLS version "+sh.protoVersion);
 			if (sh.compression == 1) {
 				compress = true;
-				session.setSessionPropertyValue(ISession.SESSION_PROPERTIES.DEFLATE_COMPRESSION, "true");
 				logger.warn("Server vulnerable to CRIME attack.  Compression enabled.");
-			}else{
-				session.setSessionPropertyValue(ISession.SESSION_PROPERTIES.DEFLATE_COMPRESSION, "false");
 			}
 		}
+		// Set once, after every version is probed: the TLS 1.3 probe always
+		// offers null compression only and must not overwrite a "true" found
+		// on an earlier version.
+		session.setSessionPropertyValue(ISession.SESSION_PROPERTIES.DEFLATE_COMPRESSION,
+			Boolean.toString(compress));
 
 		dvtask.waitIfPaused();
 		if (dvtask.isCancelled()) return null;
@@ -444,6 +459,32 @@ class CipherSuiteUtil {
 		}
 	}
 	
+	/** Number of cipher suite IDs offered per ClientHello in the pre-TLS 1.3 sweep. */
+	static final int SCAN_BLOCK_SIZE = 6000;
+
+	/**
+	 * Split the 16-bit cipher suite ID space (0x0000-0xFFFF) into consecutive
+	 * ascending blocks for the {@link #supportedSuites} sweep. Every ID appears
+	 * exactly once; all blocks hold {@code blockSize} IDs except possibly the last.
+	 * @param blockSize maximum IDs per block (must be positive)
+	 * @return blocks in ascending order; each is a fresh mutable set
+	 */
+	static List<Set<Integer>> cipherScanBlocks(int blockSize) {
+		if (blockSize <= 0) {
+			throw new IllegalArgumentException("blockSize must be positive: " + blockSize);
+		}
+		List<Set<Integer>> blocks = new ArrayList<Set<Integer>>();
+		for (int start = 0; start <= 0xFFFF; start += blockSize) {
+			Set<Integer> block = new TreeSet<Integer>();
+			int end = Math.min(start + blockSize, 0x10000);
+			for (int id = start; id < end; id++) {
+				block.add(id);
+			}
+			blocks.add(block);
+		}
+		return blocks;
+	}
+
 	/**
 	 * Enumerate cipher suites supported by the server for a given protocol version.
 	 * Repeatedly sends ClientHello messages, removing each server-selected suite until
@@ -489,18 +530,7 @@ class CipherSuiteUtil {
 			return rs;
 		}
 
-		int BLK_SIZE = 6000;
-		int CIPHERMAPSZ = 0xFFFF;
-		int i2=0; int i3=1;
-		Set<Integer> scanblk = null;
-		for ( int i=1; i<CIPHERMAPSZ; i+=BLK_SIZE ) {
-
-			scanblk = new TreeSet<Integer>();
-			while( i2< BLK_SIZE*i3 ) {
-				scanblk.add(i2);
-				i2++;
-			}
-			i3++;
+		for (Set<Integer> scanblk : cipherScanBlocks(SCAN_BLOCK_SIZE)) {
 			
 //			// Take it easy on server, delay between a little between block checks
 //			try {
@@ -513,7 +543,11 @@ class CipherSuiteUtil {
 				//TODO could make this multi-threaded to speed up scanning.
 				//  although need to be kind to servers.  Don't want too
 				// many connections and create performance problems.
-				CipherSuiteUtilServerHello sh = connect(isa, version, scanblk);
+				// Null compression only: offering Deflate here makes some
+				// servers refuse ECDSA suites. CRIME detection is done by the
+				// version probe in getServerMetadataInstance.
+				CipherSuiteUtilServerHello sh = connect(isa, version, scanblk,
+					isa.getHostName(), false);
 				if (sh == null) {
 					break;
 				}
@@ -1407,6 +1441,23 @@ class CipherSuiteUtil {
 	static CipherSuiteUtilServerHello connect(InetSocketAddress isa,
 		int version, Collection<Integer> cipherSuites, String hostname)
 	{
+		return connect(isa, version, cipherSuites, hostname, true);
+	}
+
+	/**
+	 * Connect and send a probe ClientHello, choosing whether to offer Deflate.
+	 * See {@link #makeClientHello(int, Collection, String, boolean)}.
+	 * @param isa server address
+	 * @param version protocol version to request
+	 * @param cipherSuites cipher suite IDs to offer
+	 * @param hostname SNI hostname
+	 * @param offerDeflate offer Deflate compression for pre-1.3 versions
+	 * @return parsed ServerHello, or null on error
+	 */
+	static CipherSuiteUtilServerHello connect(InetSocketAddress isa,
+		int version, Collection<Integer> cipherSuites, String hostname,
+		boolean offerDeflate)
+	{
 		Socket s = null;
 		try {
 			s = new Socket();
@@ -1420,7 +1471,7 @@ class CipherSuiteUtil {
 			}
 			// For TLS 1.3, still advertise TLS 1.2 in the record layer
 			int recordVersion = (version >= 0x0304) ? 0x0303 : version;
-			byte[] ch = makeClientHello(version, cipherSuites, hostname);
+			byte[] ch = makeClientHello(version, cipherSuites, hostname, offerDeflate);
 			OutputRecord orec = new OutputRecord(
 				s.getOutputStream());
 			orec.setType(HANDSHAKE);
@@ -1660,16 +1711,47 @@ class CipherSuiteUtil {
 	
 	/**
 	 * Build a TLS ClientHello message with the specified version, cipher suites, and SNI hostname.
+	 *
+	 * <p>{@link #TLS_FALLBACK_SCSV} is never emitted, even if present in
+	 * {@code cipherSuites} (compared on the low 16 bits, as encoded). The SCSV
+	 * tells the server this hello is a downgraded retry; RFC 7507 servers answer
+	 * every such hello below their highest version with an
+	 * {@code inappropriate_fallback} alert, which would make every lower
+	 * protocol version and its suites look unsupported (#422). The deliberate
+	 * fallback check is {@code TlsSocket.testFallbackScsv}, which builds its own
+	 * ClientHello.</p>
+	 *
 	 * @param version maximum TLS version to advertise
-	 * @param cipherSuites cipher suite IDs to include
+	 * @param cipherSuites cipher suite IDs to include; {@code TLS_FALLBACK_SCSV} is dropped
 	 * @param hostname SNI hostname (may be null to omit the extension)
 	 * @return encoded ClientHello message bytes
 	 */
 	static byte[] makeClientHello(int version,
 		Collection<Integer> cipherSuites, String hostname)
 	{
+		return makeClientHello(version, cipherSuites, hostname, true);
+	}
+
+	/**
+	 * Build a probe ClientHello, choosing whether to offer Deflate compression.
+	 *
+	 * <p>Only the protocol version probe needs Deflate (CRIME detection).
+	 * Suite enumeration passes {@code false}: some servers (e.g. google.com)
+	 * refuse their ECDSA suites when a TLS 1.2-or-earlier hello offers Deflate,
+	 * so offering it would hide those suites. TLS 1.3 hellos always offer null
+	 * compression only, whatever this flag says.</p>
+	 *
+	 * @param version maximum TLS version to advertise
+	 * @param cipherSuites cipher suite IDs to include; {@code TLS_FALLBACK_SCSV} is dropped
+	 * @param hostname SNI hostname (may be null to omit the extension)
+	 * @param offerDeflate offer Deflate (1) as well as null (0) compression for pre-1.3 versions
+	 * @return encoded ClientHello message bytes
+	 */
+	static byte[] makeClientHello(int version,
+		Collection<Integer> cipherSuites, String hostname, boolean offerDeflate)
+	{
 		try {
-			return makeClientHello0(version, cipherSuites, hostname);
+			return makeClientHello0(version, cipherSuites, hostname, offerDeflate);
 		} catch (IOException ioe) {
 			throw new RuntimeException(ioe);
 		}
@@ -1677,16 +1759,17 @@ class CipherSuiteUtil {
 
 	/**
 	 * Internal implementation that assembles the raw ClientHello byte sequence.
-	 * Includes SNI, supported_versions, signature_algorithms, supported_groups,
-	 * key_share (TLS 1.3), and ec_point_formats extensions.
+	 * Includes SNI, signature_algorithms, supported_groups, ec_point_formats,
+	 * and, for TLS 1.3 probes only, supported_versions and key_share.
 	 * @param version maximum TLS version to advertise
 	 * @param cipherSuites cipher suite IDs to include
 	 * @param hostname SNI hostname (may be null)
+	 * @param offerDeflate offer Deflate compression for pre-1.3 versions
 	 * @return encoded ClientHello message bytes
 	 * @throws IOException on stream write errors
 	 */
 	static byte[] makeClientHello0(int version,
-		Collection<Integer> cipherSuites, String hostname)
+		Collection<Integer> cipherSuites, String hostname, boolean offerDeflate)
 		throws IOException
 	{
 		ByteArrayOutputStream b = new ByteArrayOutputStream();
@@ -1731,24 +1814,25 @@ class CipherSuiteUtil {
 		 * The list of cipher suites (list of 16-bit values; the
 		 * list length in bytes is written first).
 		 */
-		int num = cipherSuites.size();
-		byte[] cs = new byte[2 + num * 2];
-		enc16be(num * 2, cs, 0);
-		int j = 2;
+		ByteArrayOutputStream cs = new ByteArrayOutputStream();
 		for (int s : cipherSuites) {
-			enc16be(s, cs, j);
-			j += 2;
+			if ((s & 0xFFFF) == TLS_FALLBACK_SCSV) {
+				continue; // never signal a fallback while probing (#422)
+			}
+			enc16be(s, cs);
 		}
-		b.write(cs);
+		enc16be(cs.size(), b);
+		cs.writeTo(b);
 
 		/*
 		 * Compression methods: for TLS 1.3 (RFC 8446), MUST be exactly
-		 * one byte set to 0x00. For older versions, we also claim
-		 * to support Deflate (1) for CRIME attack detection.
+		 * one byte set to 0x00. For older versions, the version probe also
+		 * claims to support Deflate (1) for CRIME attack detection; suite
+		 * enumeration does not (offerDeflate == false).
 		 */
-		if (version >= 0x0304) {
+		if (version >= 0x0304 || !offerDeflate) {
 			b.write(1);  // 1 compression method
-			b.write(0);  // null compression only (TLS 1.3 requirement)
+			b.write(0);  // null compression only
 		} else {
 			b.write(2);
 			b.write(1);
@@ -1775,12 +1859,13 @@ class CipherSuiteUtil {
 		}
 
 		// supported_versions extension - type 0x002b (43)
-		// Required for TLS 1.3 negotiation
-		extensions.write(0x00); // extension type high byte
-		extensions.write(0x2b); // extension type low byte (supported_versions = 43)
-		// For TLS 1.3: list all versions we want to try
-		// For older versions: just list that version
+		// Sent only on TLS 1.3 probes. Older probes signal their version through
+		// legacy_version alone, as real TLS 1.2-and-earlier clients do: some
+		// servers (e.g. google.com) apply a different suite/certificate policy
+		// when this extension is present and refuse RSA suites (#423).
 		if (version >= 0x0304) {
+			extensions.write(0x00); // extension type high byte
+			extensions.write(0x2b); // extension type low byte (supported_versions = 43)
 			// TLS 1.3 - list TLS 1.3, 1.2, 1.1, 1.0
 			extensions.write(0x00); // extension length high byte
 			extensions.write(0x09); // extension length low byte (1 + 4*2 = 9)
@@ -1789,13 +1874,6 @@ class CipherSuiteUtil {
 			extensions.write(0x03); extensions.write(0x03); // TLS 1.2
 			extensions.write(0x03); extensions.write(0x02); // TLS 1.1
 			extensions.write(0x03); extensions.write(0x01); // TLS 1.0
-		} else {
-			// Older version - just list requested version
-			extensions.write(0x00); // extension length high byte
-			extensions.write(0x03); // extension length low byte
-			extensions.write(0x02); // versions length
-			extensions.write(version >>> 8);
-			extensions.write(version);
 		}
 
 		// signature_algorithms extension - type 0x000d (13)
