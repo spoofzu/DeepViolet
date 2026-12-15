@@ -3,7 +3,29 @@
 The upstream repository (github.com/spoofzu/DeepViolet) last received meaningful updates in **July 2019**. The local repository represents a major modernization effort.
 
 **Upstream:** v5.1.16 / 5.1.17-SNAPSHOT, Java 8, Bouncy Castle dependency, basic TLS introspection, no TLS 1.3.
-**Current:** 6.1.0 — Java 17+, Bouncy Castle removed, TLS 1.3 support, comprehensive TLS security analysis, AI-powered scan analysis (Anthropic/OpenAI/Ollama), scan persistence with envelope encryption (.dvscan files), post-quantum key exchange analysis, section-level retry with exponential backoff, failed-section-aware risk scoring, offline re-scoring. See [README](../README.md) for Maven coordinates.
+**Current:** 6.1.2 — Java 17+, Bouncy Castle removed, TLS 1.3 support, comprehensive TLS security analysis, AI-powered scan analysis (Anthropic/OpenAI/Ollama), scan persistence with envelope encryption (.dvscan files), post-quantum key exchange analysis, section-level retry with exponential backoff, failed-section-aware risk scoring, offline re-scoring. See [README](../README.md) for Maven coordinates.
+
+---
+
+## 6.1.2
+
+Scan-accuracy fixes for the TLS probe. Earlier releases could under-report the protocol versions and cipher suites a server supports, so weak configurations looked stronger than they were.
+
+> **Behavior change:** rescanning a host can report more protocol versions and cipher suites than before, and the TLS compression rule (SYS-0060100) can now fire on servers that support TLS 1.3. Risk scores for many hosts will go **down**. Results will differ from `.dvscan` files and CI baselines produced by earlier versions. Full scans of affected servers take longer, because more versions get enumerated.
+
+### 26. Probe ClientHello Fixes
+- **TLS_FALLBACK_SCSV no longer offered by probes ([#422](https://github.com/spoofzu/DeepViolet/issues/422)).** Version and suite probes offered every cipher-map entry, including the `0x5600` signalling value. RFC 7507 servers answered every hello below their highest version with `inappropriate_fallback`, so only the highest TLS version (and its suites) was reported. `getFallbackScsvSupported()` still sends the SCSV on purpose and is unaffected.
+- **`supported_versions` only on TLS 1.3 probes ([#423](https://github.com/spoofzu/DeepViolet/issues/423)).** SSLv3 through TLS 1.2 probes now state their version through `legacy_version` alone, as real TLS 1.2 clients do. Some servers (e.g. google.com) refused RSA suites when the extension was present.
+- **Null compression during suite enumeration.** Offering Deflate in a TLS 1.2-or-earlier hello made some servers (e.g. google.com) refuse their ECDSA suites. Enumeration now offers null compression only. The version probe still offers Deflate for CRIME detection, and retries without it before deciding a version is unsupported.
+- **Suite sweep covers each cipher ID once.** The pre-TLS 1.3 sweep generated IDs past `0xFFFF`, which wrapped onto `0x0000`–`0x01CF`. That caused a false "cipher suite which client did not announce" warning and skipped suites in `0xEA60`–`0xFFFF`.
+
+### 27. CRIME Detection Fix
+- `DEFLATE_COMPRESSION` was overwritten on every probed version. The TLS 1.3 probe always offers null compression and runs last, so any server supporting TLS 1.3 was reported as not compressing and SYS-0060100 never fired. The property is now set once, after all versions are probed: `true` if any version negotiated Deflate.
+- `DEFLATE_COMPRESSION` is now `"false"` rather than unset when no protocol version answers. Risk scoring treats both the same.
+
+### 28. Tests
+- New network-free tests: byte-level ClientHello checks (`ProbeClientHelloTest`), plus end-to-end probe tests against a loopback fake TLS server (`FakeTlsServer`, `VersionProbeCompressionTest`).
+- Live check on google.com: 3 suites reported before (TLS 1.3 only), 32 after (TLS 1.0–1.3, RSA and ECDSA).
 
 ---
 
