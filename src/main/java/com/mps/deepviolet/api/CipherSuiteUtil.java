@@ -232,8 +232,15 @@ class CipherSuiteUtil {
 					&& !enabledProtocols.contains(v)) {
 				continue;
 			}
+			// Offer Deflate first so the answer shows CRIME exposure. Some
+			// servers refuse such hellos outright (e.g. ECDSA-only hosts with a
+			// google.com-style policy), so retry without Deflate before
+			// deciding the version is unsupported.
 			CipherSuiteUtilServerHello sh = connect(isa,
 				v, CIPHER_SUITES.keySet());
+			if (sh == null && v < 0x0304) {
+				sh = connect(isa, v, CIPHER_SUITES.keySet(), isa.getHostName(), false);
+			}
 			if (sh == null) {
 				continue;
 			}

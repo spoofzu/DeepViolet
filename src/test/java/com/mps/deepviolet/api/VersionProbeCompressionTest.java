@@ -1,6 +1,7 @@
 package com.mps.deepviolet.api;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.URL;
 import java.util.Set;
@@ -57,6 +58,27 @@ class VersionProbeCompressionTest {
 			CipherSuiteUtil.getServerMetadataInstance(target, ISession.CIPHER_NAME_CONVENTION.IANA,
 					session, new BackgroundTask(), Set.of(TLS_1_1, TLS_1_2));
 
+			assertEquals("false",
+					session.getSessionPropertyValue(ISession.SESSION_PROPERTIES.DEFLATE_COMPRESSION));
+		}
+	}
+
+	@Test
+	void versionIsDetectedWhenServerRefusesDeflateOffers() throws Exception {
+		// Like google.com's ECDSA policy on a host with no RSA fallback:
+		// any hello that offers Deflate gets refused.
+		int ecdsaAes128Gcm = 0xc02b;
+		try (FakeTlsServer server = new FakeTlsServer(h ->
+				!h.compressionMethods().contains(1) && h.cipherSuites().contains(ecdsaAes128Gcm)
+					? new FakeTlsServer.Reply(h.legacyVersion(), ecdsaAes128Gcm, 0) : null)) {
+			URL target = new URL("https://127.0.0.1:" + server.port() + "/");
+			MutableSession session = new MutableSession(new URL("https://127.0.0.1:1/"), new IHost[0]);
+
+			ServerMetadata md = CipherSuiteUtil.getServerMetadataInstance(target,
+					ISession.CIPHER_NAME_CONVENTION.IANA, session, new BackgroundTask(), Set.of(TLS_1_2));
+
+			assertTrue(md.getKeys("getServerMetadataInstance").contains("TLSv1.2"),
+					"TLS 1.2 must be detected via a null-compression retry");
 			assertEquals("false",
 					session.getSessionPropertyValue(ISession.SESSION_PROPERTIES.DEFLATE_COMPRESSION));
 		}
