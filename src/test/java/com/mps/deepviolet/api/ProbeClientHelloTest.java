@@ -183,4 +183,17 @@ class ProbeClientHelloTest {
 			}
 		}
 	}
+
+	@Test
+	void suiteEnumerationOffersEveryIdOnceExceptFallbackScsv() throws Exception {
+		try (FakeTlsServer server = new FakeTlsServer(h -> null)) {
+			CipherSuiteUtil.supportedSuites(server.address(), 0x0303, new HashSet<>(), null);
+			List<Integer> offered = server.received().stream()
+					.flatMap(h -> h.cipherSuites().stream()).toList();
+			List<Integer> expected = IntStream.rangeClosed(0, 0xFFFF)
+					.filter(id -> id != CipherSuiteUtil.TLS_FALLBACK_SCSV).boxed().toList();
+			assertEquals(expected.size(), offered.size(), "no ID offered twice");
+			assertEquals(expected, offered.stream().sorted().toList());
+		}
+	}
 }
